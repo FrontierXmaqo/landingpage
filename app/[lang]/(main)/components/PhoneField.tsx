@@ -129,9 +129,13 @@ export default function PhoneField({
       return;
     }
 
-    const next = format(digits);
+    // A complete number always shows as 012-777 8765 / 011-4567 3837, even typed as
+    // "124558855" or "60124558855", because the WhatsApp message copies this field.
+    const parsed = parsePhoneNumberFromString(digits, country, metadata);
+    const next = parsed?.isValid() ? parsed.formatNational() : format(digits);
     setValue(next);
-    placeCaret(next, before);
+    // formatNational can add the trunk "0" or drop a typed "60": shift the caret by the difference.
+    placeCaret(next, Math.max(0, before + next.replace(/\D/g, "").length - digits.length));
   }
 
   return (
