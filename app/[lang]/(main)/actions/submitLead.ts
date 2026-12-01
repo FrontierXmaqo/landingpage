@@ -1,7 +1,6 @@
 "use server";
 
 import { headers, cookies } from "next/headers";
-import { after } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/supabase/server";
 import { buildLeadWebhookPayload, buildCiLeadWebhookPayload } from "@/lib/leadWebhookTemplate";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -90,43 +89,6 @@ async function postJson(envVar: string, url: string, payload: unknown) {
     console.error(`${envVar} request failed`, err);
   } finally {
     clearTimeout(timeout);
-  }
-}
-
-/** Creates the respond.io contact if needed and sets "Source of Leads", so the field is filled even
- *  if the lead never sends the WhatsApp message. Logs failures and never blocks the lead. */
-async function setRespondIoSource(phone: string, firstName: string, source: string) {
-  const key = process.env.RESPONDIO_API_KEY;
-  if (!key || !source) return;
-  const id = encodeURIComponent(`phone:+${phone}`);
-  // The field's key, as Make's working "Update a contact" module uses it (not the display name).
-  const custom_fields = [{ name: "source_of_leads", value: source }];
-  const send = (method: string, path: string, body: unknown) =>
-    fetch(`https://api.respond.io/v2/contact/${path}`, {
-      method,
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(8000),
-    }).then(
-      (res) => res.status,
-      (err) => (console.error("respond.io request failed", err), 0),
-    );
-  const created = await send("POST", `create_or_update/${id}`, { firstName, phone: `+${phone}`, custom_fields });
-  if (created >= 300) console.error("respond.io create_or_update responded with", created);
-  // A new contact is queued for a moment (respond.io answers 449), so the update is retried.
-  for (let attempt = 1; attempt <= 4; attempt++) {
-    await new Promise((r) => setTimeout(r, attempt * 3000));
-    const updated = await send("PUT", id, { firstName, custom_fields });
-    if (updated >= 200 && updated < 300) {
-      // shortcut: temporary check of the contact's real custom field keys, remove once Source of Leads shows.
-      const contact = await fetch(`https://api.respond.io/v2/contact/${id}`, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(8000) })
-        .then((r) => r.json())
-        .catch(() => null);
-      const fields = (contact?.custom_fields ?? []) as { name?: string; value?: unknown }[];
-      return console.info(`respond.io Source of Leads set to ${source}; contact fields:`, JSON.stringify(fields.map((f) => [f.name, /source/i.test(f.name ?? "") ? f.value : "…"])));
-    }
-    console.error(`respond.io update responded with ${updated} (attempt ${attempt})`);
-    if (updated !== 449 && updated !== 429 && updated !== 0) return;
   }
 }
 
@@ -362,9 +324,6 @@ export async function submitLead(_sourcePage: string, formPage: LeadFormPage, _p
       tags: salesperson ? "Source-Referral" : "",
     }),
   });
-
-  // After the response, so retries never delay the thank-you page.
-  after(() => setRespondIoSource(phone, full_name.slice(0, 100), lead_source));
 
   if (!supabaseOk) {
     return { status: "error", message: t.generic };
